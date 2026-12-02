@@ -5,6 +5,7 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use utl::serial::EndpointSerial;
 use utl::tcp::EndpointTcp;
 use utl::{frame::BoxEndpoint, udp::EndpointUdp};
+use log::debug;
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -126,13 +127,16 @@ impl EndpointConfig {
         let sock;
         match self.role {
             EndpointRole::Server => {
+                debug!("CREATE UDP {}: SERVER", &self.name);
                 sock = UdpSocket::bind(&self.addr).await;
             }
 
             EndpointRole::Client => {
+                debug!("CREATE UDP {}: CLIENT", &self.name);
                 sock = UdpSocket::bind("0.0.0.0:0").await;
             }
         };
+        debug!("CREATE UDP {}: {}", &self.name, &self.addr);
 
         if let Err(e) = sock {
             return Err(e);
@@ -168,12 +172,17 @@ impl EndpointConfig {
 
         let stream = match self.role {
             EndpointRole::Server => {
+                debug!("CREATE TCP {}: SERVER", &self.name);
                 let listener = TcpListener::bind(addr).await?;
                 listener.accept().await?.0
             }
 
-            EndpointRole::Client => TcpStream::connect(addr).await?,
+            EndpointRole::Client => {
+                debug!("CREATE TCP {}: CLIENT", &self.name);
+                TcpStream::connect(addr).await?
+            },
         };
+        debug!("CREATE TCP {}: {}", &self.name, &self.addr);
 
         Ok(Box::pin(EndpointTcp::new(stream, self.bufsize)))
     }
@@ -182,6 +191,7 @@ impl EndpointConfig {
         let builder = tokio_serial::new(self.addr.clone(), self.baud);
         let stream = tokio_serial::SerialStream::open(&builder)
             .map_err(io::Error::other)?;
+        debug!("CREATE SERIAL {}: {}", &self.name, &self.addr);
         Ok(Box::pin(EndpointSerial::new(stream, self.bufsize)))
     }
 }

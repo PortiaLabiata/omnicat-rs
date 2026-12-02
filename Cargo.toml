@@ -5,7 +5,9 @@ edition = "2024"
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
+colog = "1.4.0"
 futures = "0.3.34"
+log = "0.4.35"
 serde = { version = "1.0.229", features = ["serde_derive"] }
 serde_json = "1.0.154"
 tokio = { version = "1.54.1", features = ["net", "rt", "macros", "rt-multi-thread"] }
