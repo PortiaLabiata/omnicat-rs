@@ -5,7 +5,27 @@ use std::collections::HashMap;
 use clap::{Parser, ValueEnum};
 use futures::{SinkExt, StreamExt, stream::FuturesUnordered};
 use log::{debug, error, info, warn};
-use tokio::io::{Error, ErrorKind};
+use tokio::{
+    io::{Error, ErrorKind},
+    time::{Duration, sleep},
+};
+use utl::frame::{BoxEndpoint, Frame};
+
+const RECONNECT_DELAY: Duration = Duration::from_secs(1);
+
+enum RouterEvent {
+    Received(usize, Option<std::io::Result<Frame>>),
+    Reconnected(usize, std::io::Result<BoxEndpoint>),
+    CtrlC,
+}
+
+async fn reconnect_endpoint(
+    endpoint_config: &config::EndpointConfig,
+    index: usize,
+) -> (usize, std::io::Result<BoxEndpoint>) {
+    sleep(RECONNECT_DELAY).await;
+    (index, endpoint_config.create().await)
+}
 
 #[derive(ValueEnum, Debug, Clone)]
 enum LogLevel {
@@ -123,49 +143,108 @@ async fn main() -> tokio::io::Result<()> {
     }
 
     endpoints.sort_by(|a, b| a.1.cmp(&b.1));
-    let mut endpoints: Vec<_> = endpoints.iter_mut().map(|(v, _)| v).collect();
-
-    let mut deactivated_endpoints = vec![false; endpoint_num];
+    let mut endpoints: Vec<Option<BoxEndpoint>> = endpoints
+        .into_iter()
+        .map(|(endpoint, _)| Some(endpoint))
+        .collect();
+    let mut reconnect_futures = FuturesUnordered::new();
 
     loop {
-        let (index, frame) = {
-            let mut futures: FuturesUnordered<_> = endpoints
+        let event = {
+            let mut read_futures: FuturesUnordered<_> = endpoints
                 .iter_mut()
                 .enumerate()
-                .filter(|(i, _)| !deactivated_endpoints[*i])
-                .map(|(i, v)| async move {
-                    return (i, v.next().await);
-                })
+                .filter_map(|(i, endpoint)| endpoint.as_mut().map(|ep| (i, ep)))
+                .map(|(i, ep)| async move { (i, ep.next().await) })
                 .collect();
 
-            match futures.next().await {
-                Some(x) => x,
-                None => continue,
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {
+                    RouterEvent::CtrlC
+                }
+
+                result = read_futures.next(), if !read_futures.is_empty() => {
+                    let (index, frame) = result.expect("non-empty read futures disappeared");
+                    RouterEvent::Received(index, frame)
+                }
+
+                result = reconnect_futures.next(), if !reconnect_futures.is_empty() => {
+                    let (index, result) = result.expect("non-empty reconnect futures disappeared");
+                    RouterEvent::Reconnected(index, result)
+                }
+
+                else => {
+                    return Err(Error::new(
+                        ErrorKind::NotConnected,
+                        "no active endpoints and no pending reconnects",
+                    ));
+                }
             }
         };
 
-        if frame.is_none() {
-            deactivated_endpoints[index] = true;
-            warn!("DEACTIVATED {} due to connection being closed", names_reverse_map[&index]);
-            continue;
-        }
+        let (index, frame) = match event {
+            RouterEvent::CtrlC => {
+                info!("STOPPED router BY ctrl-c");
+                break Ok(());
+            }
 
-        let frame = frame.unwrap();
-        if let Err(e) = frame {
-            error!("RX error: {}", e);
-            break;
-        }
+            RouterEvent::Reconnected(index, Ok(endpoint)) => {
+                info!("RECONNECTED {}", names_reverse_map[&index]);
+                endpoints[index] = Some(endpoint);
+                continue;
+            }
 
-        let frame = frame.unwrap();
+            RouterEvent::Reconnected(index, Err(e)) => {
+                warn!(
+                    "RECONNECT failed for '{}': {}; retrying",
+                    names_reverse_map[&index], e
+                );
+                let endpoint_config = &config.configs[index];
+                reconnect_futures.push(reconnect_endpoint(endpoint_config, index));
+                continue;
+            }
+
+            RouterEvent::Received(index, None) => {
+                warn!(
+                    "CONNECTION closed on '{}'; scheduling reconnect",
+                    names_reverse_map[&index]
+                );
+                endpoints[index] = None;
+                let endpoint_config = &config.configs[index];
+                reconnect_futures.push(reconnect_endpoint(endpoint_config, index));
+                continue;
+            }
+
+            RouterEvent::Received(index, Some(Err(e))) => {
+                error!(
+                    "RX error ON '{}': {}; scheduling reconnect",
+                    names_reverse_map[&index], e
+                );
+                endpoints[index] = None;
+                let endpoint_config = &config.configs[index];
+                reconnect_futures.push(reconnect_endpoint(endpoint_config, index));
+                continue;
+            }
+
+            RouterEvent::Received(index, Some(Ok(frame))) => (index, frame),
+        };
+
         for &dest_index in destinations
             .get(&index)
             .expect("Failed to find existing endpoint")
         {
-            let ep = &mut endpoints[dest_index];
             let source_name = &names_reverse_map[&index];
             let dest_name = &names_reverse_map[&dest_index];
 
             debug!("FROM {} TO {}: {:?}", source_name, dest_name, frame.data);
+
+            let Some(ep) = endpoints[dest_index].as_mut() else {
+                warn!(
+                    "DROP frame from '{}' for reconnecting endpoint '{}'",
+                    source_name, dest_name
+                );
+                continue;
+            };
 
             if let Err(e) = ep.feed(frame.clone()).await {
                 error!("FEED error ON {}: {}", dest_name, e);
@@ -176,6 +255,4 @@ async fn main() -> tokio::io::Result<()> {
             }
         }
     }
-
-    Ok(())
 }
