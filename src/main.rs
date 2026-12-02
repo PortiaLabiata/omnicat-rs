@@ -10,7 +10,7 @@ use tokio::io::{Error, ErrorKind};
 #[command(version = "1.0.0", about, long_about = None)]
 struct Args {
     /// Config filename, defaults to omnicat.json
-    name: String,
+    name: Option<String>,
 
     /// Enable debug features?
     #[arg(short, long, default_value_t = false)]
@@ -21,7 +21,14 @@ struct Args {
 async fn main() -> tokio::io::Result<()> {
     let args = Args::parse();
 
-    let config_file = std::fs::File::open(&args.name);
+    let filename;
+    if let Some(v) = args.name {
+        filename = v;
+    } else {
+        filename = "omnicat.json".to_string();
+    }
+
+    let config_file = std::fs::File::open(filename);
     if let Err(e) = config_file {
         eprintln!("Failed to open file: {}", e);
         return Err(Error::from(ErrorKind::NotFound));
