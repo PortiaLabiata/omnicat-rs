@@ -36,7 +36,7 @@ enum LogLevel {
 }
 
 #[derive(Parser, Debug)]
-#[command(version = "1.0.0", about, long_about = None)]
+#[command(version = "1.0.1", about, long_about = None)]
 struct Args {
     /// Config filename, defaults to omnicat.json
     name: Option<String>,
