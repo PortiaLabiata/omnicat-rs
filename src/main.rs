@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use clap::{Parser, ValueEnum};
 use futures::{SinkExt, StreamExt, stream::FuturesUnordered};
-use log::{debug, error, info};
+use log::{debug, error, info, warn};
 use tokio::io::{Error, ErrorKind};
 
 #[derive(ValueEnum, Debug, Clone)]
@@ -20,10 +20,6 @@ enum LogLevel {
 struct Args {
     /// Config filename, defaults to omnicat.json
     name: Option<String>,
-
-    /// Enable debug features?
-    #[arg(short, long, default_value_t = false)]
-    debug: bool,
 
     /// Log level
     #[arg(short, long, value_enum, default_value = "warning")]
@@ -129,11 +125,14 @@ async fn main() -> tokio::io::Result<()> {
     endpoints.sort_by(|a, b| a.1.cmp(&b.1));
     let mut endpoints: Vec<_> = endpoints.iter_mut().map(|(v, _)| v).collect();
 
+    let mut deactivated_endpoints = vec![false; endpoint_num];
+
     loop {
         let (index, frame) = {
             let mut futures: FuturesUnordered<_> = endpoints
                 .iter_mut()
                 .enumerate()
+                .filter(|(i, _)| !deactivated_endpoints[*i])
                 .map(|(i, v)| async move {
                     return (i, v.next().await);
                 })
@@ -146,6 +145,8 @@ async fn main() -> tokio::io::Result<()> {
         };
 
         if frame.is_none() {
+            deactivated_endpoints[index] = true;
+            warn!("DEACTIVATED {} due to connection being closed", names_reverse_map[&index]);
             continue;
         }
 
@@ -164,16 +165,14 @@ async fn main() -> tokio::io::Result<()> {
             let source_name = &names_reverse_map[&index];
             let dest_name = &names_reverse_map[&dest_index];
 
-            if args.debug {
-                info!("FROM {} TO {}: {:?}", source_name, dest_name, frame.data);
-            }
+            debug!("FROM {} TO {}: {:?}", source_name, dest_name, frame.data);
 
             if let Err(e) = ep.feed(frame.clone()).await {
-                error!("FEED error ON {}: {}", e, dest_name);
+                error!("FEED error ON {}: {}", dest_name, e);
             }
 
             if let Err(e) = ep.flush().await {
-                error!("FLUSH error ON {}: {}", e, dest_name);
+                error!("FLUSH error ON {}: {}", dest_name, e);
             }
         }
     }
