@@ -139,7 +139,23 @@ impl EndpointConfig {
         }
 
         let sock = sock.unwrap();
-        Ok(Box::pin(EndpointUdp::new(sock, self.bufsize)))
+        match self.role {
+            EndpointRole::Server => {
+                return Ok(Box::pin(EndpointUdp::new(sock, self.bufsize)));
+            }
+
+            EndpointRole::Client => {
+                let addr = self.addr.parse::<SocketAddr>();
+                
+                match addr {
+                    Err(_) => 
+                        return Err(io::Error::from(io::ErrorKind::InvalidInput)),
+
+                    Ok(v) => 
+                        return Ok(Box::pin(EndpointUdp::new_client(sock, v, self.bufsize))),
+                }
+            }
+        }
     }
 
     async fn create_tcp(&self) -> io::Result<BoxEndpoint> {
